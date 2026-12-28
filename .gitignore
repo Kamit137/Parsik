@@ -1,0 +1,6 @@
+cookies.txt
+*.so
+*.db*
+__pycache__/
+Sites/Ozon/output.json
+/Parsik

@@ -1,17 +1,17 @@
 package wb_pars
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
-	"os"
-	"time"
+
+	Ozon "Parsik/Sites/Ozon"
 	"strconv"
 	"strings"
-	 Ozon "Parsik/Sites/Ozon"
+	"time"
 )
 
 // ------------------------------------------------------------------
@@ -26,77 +26,61 @@ type Product struct {
 	SalePriceU int    `json:"salePriceU"`
 }
 
-
 //-----------------------------------------------------
 
-func fail(err error, message string) {
+func Fetch(ctx context.Context, productURL string) (Ozon.Product, error) {
+	id, err := productID(productURL)
 	if err != nil {
-		log.Fatalf("%s: %s", message, err)
+		return Ozon.Product{}, err
 	}
+	endpoint := "https://card.wb.ru/cards/detail?appType=1&curr=rub&dest=-1257786&spp=27&nm=" + strconv.Itoa(id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return Ozon.Product{}, err
+	}
+	client := http.Client{Timeout: 10 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return Ozon.Product{}, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return Ozon.Product{}, fmt.Errorf("catalog: %s", res.Status)
+	}
+	return decodeCard(io.LimitReader(res.Body, 2<<20), id)
 }
-
-func Wb(productURL string) Ozon.Product{
-	url, err := extractCardURL(productURL, "card")
-	result, err := http.Get(url)
-	fail(err, "request EB fail")
-
-	if result.StatusCode > 299 {
-		fmt.Println("error ", result.StatusCode)
-		os.Exit(0)
+func decodeCard(r io.Reader, id int) (Ozon.Product, error) {
+	var response JSON
+	if err := json.NewDecoder(r).Decode(&response); err != nil {
+		return Ozon.Product{}, err
 	}
-
-	body, err := io.ReadAll(result.Body)
-	fail(err, "read body")
-
-	var jsonData JSON
-
-	err = json.Unmarshal(body, &jsonData)
-	fail(err, "json parser")
-
-	priceFloat := float64(jsonData.Data.Products[0].SalePriceU) / 100
-	priceString := fmt.Sprintf("%.2f", priceFloat)
-
-	product := Ozon.Product{
-		Name:     jsonData.Data.Products[0].Name,
-		Price:    []Ozon.Price{{Price: priceString, Date: time.Now().Format("02.01.2006"),},},
-		Img: ScrapeImageURLs(productURL),
+	if len(response.Data.Products) == 0 {
+		return Ozon.Product{}, fmt.Errorf("product unavailable")
 	}
-
-	return product
-
-
-
+	item := response.Data.Products[0]
+	price := fmt.Sprintf("%.2f", float64(item.SalePriceU)/100)
+	return Ozon.Product{Name: item.Name, Price: []Ozon.Price{{Price: price, Date: time.Now().Format("02.01.2006")}}, Img: imageURL(id)}, nil
 }
-
-func extractCardURL(productURL string, variant string) (string, error) {
-	parsedURL, err := url.Parse(productURL)
-	fail(err, "некорректный URL")
-	queryValues := parsedURL.Query()
-	nm := queryValues.Get("nm")
-
-	if nm == "" {
-		pathParts := strings.Split(parsedURL.Path, "/")
-		if len(pathParts) > 2 {
-			lastPart := pathParts[len(pathParts)-2]
-			nm = lastPart
-
-		} else {
-			return "", fmt.Errorf("не удалось извлечь ID товара (nm)")
+func productID(raw string) (int, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return 0, err
+	}
+	value := u.Query().Get("nm")
+	if value == "" {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 2 && parts[0] == "catalog" {
+			value = parts[1]
 		}
 	}
-	cardURL := fmt.Sprintf("https://card.wb.ru/cards/detail?appType=1&curr=rub&dest=-1257786&spp=27&nm=%s", nm)
-	if variant == "card" {
-		return cardURL, nil
-	} else {
-		return nm, nil
+	id, err := strconv.Atoi(value)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("invalid product ID")
 	}
+	return id, nil
 }
-
-func ScrapeImageURLs(productURL string) string {
-	art, err := extractCardURL(productURL, "")
-	fail(err, "fail photo")
-	artI, err := strconv.Atoi(art)
-	fail(err, "fail int")
+func imageURL(artI int) string {
+	art := strconv.Itoa(artI)
 	short_art := artI / 100000
 	short_art2 := artI / 1000
 
@@ -122,7 +106,7 @@ func ScrapeImageURLs(productURL string) string {
 	case 1116 <= short_art && short_art <= 1169:
 		basket = "08"
 	case 1170 <= short_art && short_art <= 1313:
-		basket = "9"
+		basket = "09"
 	case 1314 <= short_art && short_art <= 1601:
 		basket = "10"
 	case 1602 <= short_art && short_art <= 1655:

@@ -1,40 +1,36 @@
 package Ozon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"time"
 )
 
-type Price struct{
+type Price struct {
 	Price string
-	Date string
+	Date  string
 }
 type Product struct {
-	Name        string
-	Price       []Price
-	Img string
+	Name  string
+	Price []Price
+	Img   string
 }
 
-
-func Ozon(url string)Product {
-	pythonScript := "/home/kamit/kod/Parsik/Sites/Ozon/ozon_parser.py"
-	cmd := exec.Command("python", pythonScript, url)
-	out, err := cmd.CombinedOutput()
+func Fetch(ctx context.Context, raw string) (Product, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "python3", "Sites/Ozon/ozon_parser.py", raw).Output()
 	if err != nil {
-		fmt.Println("Error executing Python script:", err)
-		fmt.Println("Output:", string(out))
-		return Product{}
+		return Product{}, err
 	}
-	jsonString := string(out)
 	var product Product
-	err = json.Unmarshal([]byte(jsonString), &product)
-	if err != nil {
-		fmt.Println("JSON decode error:", err)
-		fmt.Println("JSON string:", jsonString)
-		return Product{}
+	if err := json.Unmarshal(out, &product); err != nil {
+		return Product{}, err
 	}
-
-
-	return product
+	if product.Name == "" {
+		return Product{}, fmt.Errorf("missing product name")
+	}
+	return product, nil
 }
